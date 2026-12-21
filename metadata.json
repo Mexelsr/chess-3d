@@ -1,0 +1,6 @@
+{
+  "name": "Grandmaster POV",
+  "description": "First-person 3D tactile chess with an articulated IK hand, procedural Staunton pieces, and an adaptive Grandmaster AI.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

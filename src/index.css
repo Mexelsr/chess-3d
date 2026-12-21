@@ -1,0 +1,47 @@
+@import "tailwindcss";
+
+@layer base {
+  * {
+    box-sizing: border-box;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+
+  html,
+  body,
+  #root {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background-color: #0d0907;
+    color: #f6ebd9;
+    font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+  }
+}
+
+.font-chess-display {
+  font-family: 'Cinzel', Georgia, serif;
+}
+
+.font-chess-mono {
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Custom hairline scrollbar for notation drawer */
+.chess-scroll::-webkit-scrollbar {
+  width: 4px;
+}
+.chess-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.chess-scroll::-webkit-scrollbar-thumb {
+  background: rgba(214, 174, 108, 0.28);
+  border-radius: 999px;
+}
