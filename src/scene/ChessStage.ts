@@ -995,7 +995,10 @@ export class ChessStage {
     } else {
       this.boardEnv.hoverRing.visible = false;
       this.container.style.cursor = 'default';
-      this.playerHand.setTarget(clampedX + 0.2, BOARD_Y + 1.66, clampedZ + 0.58, 'idle', 'p');
+      // Keep idle browsing hand within natural comfortable reach unless moving/capturing on far ranks
+      const idleX = THREE.MathUtils.clamp(clampedX, -2.8, 3.9);
+      const idleZ = THREE.MathUtils.clamp(clampedZ, -1.6, 4.2);
+      this.playerHand.setTarget(idleX + 0.2, BOARD_Y + 1.62, idleZ + 0.56, 'idle', 'p');
     }
   }
 
@@ -1531,6 +1534,18 @@ export class ChessStage {
     });
     this.opponentHand.setShoulderAnchor(this.opponentNpc.getRightShoulderWorld(_shoulderScratch));
     this.opponentLeftHand.setShoulderAnchor(this.opponentNpc.getLeftShoulderWorld(_shoulderScratch));
+
+    // Keep player shoulder naturally anchored below-right of the seated POV viewpoint
+    if (this.cameraPreset === 'pov') {
+      _shoulderScratch.set(
+        this.currentCamPos.x + 2.45,
+        Math.min(2.4, this.currentCamPos.y - 3.15),
+        this.currentCamPos.z + 0.35,
+      );
+    } else {
+      _shoulderScratch.set(2.45, 2.35, 8.7);
+    }
+    this.playerHand.setShoulderAnchor(_shoulderScratch);
 
     // Pulse check ring in 3D space
     if (this.boardEnv.checkRingMesh.visible) {

@@ -110,21 +110,21 @@ export class ArticulatedHand {
     const handSign = handedness === 'right' ? 1 : -1;
     this.handSign = handSign;
 
-    // Realistic anatomical proportions: player arm stays anchored behind-right of POV camera across all 64 squares
-    this.upperArmLen = isPlayer ? 8.2 : 2.45;
-    this.forearmLen = isPlayer ? 8.0 : 2.35;
+    // Natural human arm proportions matching hand scale (player forearm stays 4.2 units, never elongated)
+    this.upperArmLen = isPlayer ? 4.6 : 2.45;
+    this.forearmLen = isPlayer ? 4.2 : 2.35;
 
     if (customShoulderAnchor) {
       this.shoulderAnchor = customShoulderAnchor.clone();
     } else if (isPlayer) {
-      this.shoulderAnchor = new THREE.Vector3(4.2 * handSign, 3.0, 9.6);
+      this.shoulderAnchor = new THREE.Vector3(2.45 * handSign, 2.35, 8.7);
     } else {
       this.shoulderAnchor = new THREE.Vector3(-1.3 * handSign, 1.72, -7.55);
     }
 
     if (isPlayer) {
-      // Keep player elbow comfortably right and above the table surface
-      this.poleVector = new THREE.Vector3(0.95 * handSign, -0.06, 0.28).normalize();
+      // Natural relaxed outward-downward elbow bend comfortably above the tabletop
+      this.poleVector = new THREE.Vector3(0.84 * handSign, -0.22, 0.24).normalize();
     } else {
       // Point opponent elbows naturally downward & slightly outward beside the chair arms
       this.poleVector = new THREE.Vector3(-0.38 * handSign, -0.84, -0.24).normalize();
@@ -521,8 +521,8 @@ export class ArticulatedHand {
 
     const sleeveStartZ = cuffStartZ + 0.2;
     const blazerSleeveLen = this.forearmLen - sleeveStartZ;
-    const elbowRad = isPlayer ? 0.35 : 0.31;
-    const cuffSleeveRad = isPlayer ? 0.265 : 0.245;
+    const elbowRad = isPlayer ? 0.315 : 0.305;
+    const cuffSleeveRad = isPlayer ? 0.255 : 0.24;
     const blazerSleeve = new THREE.Mesh(
       trackGeo(new THREE.CylinderGeometry(elbowRad, cuffSleeveRad, blazerSleeveLen, 22, 1, false)),
       suitMat,
@@ -541,7 +541,7 @@ export class ArticulatedHand {
     this.upperArmGroup = new THREE.Group();
     scene.add(this.upperArmGroup);
 
-    const shoulderRad = isPlayer ? 0.41 : 0.37;
+    const shoulderRad = isPlayer ? 0.365 : 0.36;
     const upperSleeveLen = this.upperArmLen - 0.02;
     const upperSleeve = new THREE.Mesh(
       trackGeo(new THREE.CylinderGeometry(shoulderRad, elbowRad, upperSleeveLen, 22, 1, false)),
@@ -607,25 +607,28 @@ export class ArticulatedHand {
     _effShoulder.copy(this.shoulderAnchor);
     _toWrist.subVectors(wristPos, _effShoulder);
     const rawDist = _toWrist.length();
-    const maxReach = (this.upperArmLen + this.forearmLen) * 0.98;
-    const minReach = Math.abs(this.upperArmLen - this.forearmLen) + 0.22;
 
-    // For opponent, allow smooth forward shoulder lean on deep reaches; for player, keep shoulder safely behind-right of camera
-    if (rawDist > maxReach && rawDist > 0.001) {
-      _dir.copy(_toWrist).divideScalar(rawDist);
-      _effShoulder.addScaledVector(_dir, rawDist - maxReach);
+    let a = this.upperArmLen;
+    const b = this.forearmLen;
+    const maxNaturalReach = (a + b) * 0.96;
+    const minReach = Math.abs(a - b) + 0.22;
+
+    if (rawDist > maxNaturalReach && rawDist > 0.001) {
       if (this.side === 'player') {
-        _effShoulder.x = Math.max(_effShoulder.x, 3.6);
-        _effShoulder.z = Math.max(_effShoulder.z, 8.2);
+        // Keep visible forearm strictly human-sized and extend only the off-screen upper arm back to the seated shoulder
+        a = rawDist - b + 0.35;
+      } else {
+        // Opponent torso leans smoothly forward on deep reaches so arm never detaches
+        _dir.copy(_toWrist).divideScalar(rawDist);
+        _effShoulder.addScaledVector(_dir, rawDist - maxNaturalReach);
+        _toWrist.subVectors(wristPos, _effShoulder);
       }
-      _toWrist.subVectors(wristPos, _effShoulder);
     }
 
+    const maxReach = (a + b) * 0.985;
     const dist = THREE.MathUtils.clamp(_toWrist.length(), minReach, maxReach);
     _dir.copy(_toWrist).normalize();
 
-    const a = this.upperArmLen;
-    const b = this.forearmLen;
     const cosAngle = THREE.MathUtils.clamp(
       (a * a + dist * dist - b * b) / (2 * a * dist),
       -1,
@@ -645,6 +648,7 @@ export class ArticulatedHand {
     this.forearmGroup.lookAt(_elbowPos);
 
     this.upperArmGroup.position.copy(_elbowPos);
+    this.upperArmGroup.scale.set(1, 1, a / this.upperArmLen);
     this.upperArmGroup.lookAt(_effShoulder);
   }
 
