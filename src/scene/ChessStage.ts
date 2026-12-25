@@ -25,7 +25,13 @@ import {
   worldToSquare,
   type BoardEnvironment,
 } from './board';
-import { ArticulatedHand, OPPONENT_REST_POS, PLAYER_REST_POS } from './hand';
+import {
+  ArticulatedHand,
+  OPPONENT_LEFT_REST_POS,
+  OPPONENT_RIGHT_REST_POS,
+  PLAYER_REST_POS,
+} from './hand';
+import { GrandmasterNPC } from './opponent';
 
 export interface ChessStageSnapshot {
   phase: GamePhase;
@@ -59,12 +65,14 @@ interface PieceAnimation {
   onComplete?: () => void;
 }
 
-interface OpponentHandAction {
+interface HandCarryAction {
   active: boolean;
   elapsed: number;
   fromWorld: THREE.Vector3;
   toWorld: THREE.Vector3;
   pieceType: PieceSymbol;
+  releaseTriggered: boolean;
+  clockTapped: boolean;
 }
 
 // Pre-allocated scratch math helpers (Zero GC in render loop)
@@ -73,6 +81,9 @@ const _desiredCamLook = new THREE.Vector3();
 const _intersectPt = new THREE.Vector3();
 const _sqWorld = new THREE.Vector3();
 const _capWorld = new THREE.Vector3();
+const _npcLookTarget = new THREE.Vector3(0, BOARD_Y, 0.4);
+const _shoulderScratch = new THREE.Vector3();
+const _clockTapWorld = new THREE.Vector3(5.35, 0.78, -4.45);
 
 const POV_BASE_POS = new THREE.Vector3(0, 5.65, 8.35);
 const POV_LOOK_AT = new THREE.Vector3(0, 0.28, -0.95);
@@ -121,6 +132,8 @@ export class ChessStage {
   private readonly boardEnv: BoardEnvironment;
   private readonly playerHand: ArticulatedHand;
   private readonly opponentHand: ArticulatedHand;
+  private readonly opponentLeftHand: ArticulatedHand;
+  private readonly opponentNpc: GrandmasterNPC;
   private readonly audio = new TactileChessAudio();
 
   private readonly chess = new Chess();
@@ -128,12 +141,23 @@ export class ChessStage {
   private pieceRootList: THREE.Group[] = [];
   private capturedMeshes: { w: THREE.Group[]; b: THREE.Group[] } = { w: [], b: [] };
   private activeAnimations: PieceAnimation[] = [];
-  private opponentAction: OpponentHandAction = {
+  private playerAction: HandCarryAction = {
     active: false,
     elapsed: 0,
     fromWorld: new THREE.Vector3(),
     toWorld: new THREE.Vector3(),
     pieceType: 'p',
+    releaseTriggered: false,
+    clockTapped: false,
+  };
+  private opponentAction: HandCarryAction = {
+    active: false,
+    elapsed: 0,
+    fromWorld: new THREE.Vector3(),
+    toWorld: new THREE.Vector3(),
+    pieceType: 'p',
+    releaseTriggered: false,
+    clockTapped: false,
   };
 
   private phase: GamePhase = 'title';
@@ -257,12 +281,32 @@ export class ChessStage {
       this.textures,
       enableShadows,
     );
-    this.playerHand = new ArticulatedHand(this.scene, this.textures, 'player', enableShadows);
-    this.opponentHand = new ArticulatedHand(this.scene, this.textures, 'opponent', enableShadows);
+    this.opponentNpc = new GrandmasterNPC(this.scene, this.textures, enableShadows);
+    this.playerHand = new ArticulatedHand(this.scene, this.textures, 'player', enableShadows, 'right');
+    this.opponentHand = new ArticulatedHand(
+      this.scene,
+      this.textures,
+      'opponent',
+      enableShadows,
+      'right',
+      this.opponentNpc.getRightShoulderWorld(_shoulderScratch),
+      OPPONENT_RIGHT_REST_POS,
+    );
+    this.opponentLeftHand = new ArticulatedHand(
+      this.scene,
+      this.textures,
+      'opponent',
+      enableShadows,
+      'left',
+      this.opponentNpc.getLeftShoulderWorld(_shoulderScratch),
+      OPPONENT_LEFT_REST_POS,
+    );
 
     const showHands = this.phase !== 'title';
     this.playerHand.setVisible(showHands);
     this.opponentHand.setVisible(showHands);
+    this.opponentLeftHand.setVisible(showHands);
+    this.opponentNpc.setVisible(showHands);
 
     this.rebuildBoardPieces();
 
@@ -289,6 +333,8 @@ export class ChessStage {
     this.phase = 'playing';
     this.playerHand.setVisible(true);
     this.opponentHand.setVisible(true);
+    this.opponentLeftHand.setVisible(true);
+    this.opponentNpc.setVisible(true);
     this.emitSnapshot();
   }
 
@@ -316,6 +362,7 @@ export class ChessStage {
     this.aimingWithSelection = false;
     this.pendingPromotionMove = null;
     this.isAiThinking = false;
+    this.playerAction.active = false;
     this.opponentAction.active = false;
     this.whiteClockSec = 0;
     this.blackClockSec = 0;
@@ -324,14 +371,23 @@ export class ChessStage {
     const showHands = targetPhase !== 'title';
     this.playerHand.setVisible(showHands);
     this.opponentHand.setVisible(showHands);
+    this.opponentLeftHand.setVisible(showHands);
+    this.opponentNpc.setVisible(showHands);
     this.clearHighlights();
     this.rebuildBoardPieces();
     this.boardEnv.setClockTurn('w');
     this.playerHand.setTarget(PLAYER_REST_POS.x, PLAYER_REST_POS.y, PLAYER_REST_POS.z, 'rest', 'p');
     this.opponentHand.setTarget(
-      OPPONENT_REST_POS.x,
-      OPPONENT_REST_POS.y,
-      OPPONENT_REST_POS.z,
+      OPPONENT_RIGHT_REST_POS.x,
+      OPPONENT_RIGHT_REST_POS.y,
+      OPPONENT_RIGHT_REST_POS.z,
+      'rest',
+      'p',
+    );
+    this.opponentLeftHand.setTarget(
+      OPPONENT_LEFT_REST_POS.x,
+      OPPONENT_LEFT_REST_POS.y,
+      OPPONENT_LEFT_REST_POS.z,
       'rest',
       'p',
     );
@@ -345,6 +401,7 @@ export class ChessStage {
     if (this.isAiThinking || this.chess.history().length === 0 || this.phase === 'title') return;
     this.gameEpoch++;
     this.clearTimers();
+    this.playerAction.active = false;
     this.opponentAction.active = false;
     this.pendingPromotionMove = null;
 
@@ -400,7 +457,7 @@ export class ChessStage {
     if (!this.pendingPromotionMove) return;
     const { from, to } = this.pendingPromotionMove;
     this.pendingPromotionMove = null;
-    this.executeBoardMove({ from, to, promotion: piece }, false);
+    this.executeBoardMove({ from, to, promotion: piece }, false, false);
   }
 
   public cancelPromotion(): void {
@@ -561,6 +618,7 @@ export class ChessStage {
   private executeBoardMove(
     moveInput: string | { from: Square; to: Square; promotion?: PieceSymbol },
     isAiMove: boolean,
+    wasDragged = false,
   ): boolean {
     let moveResult: Move;
     try {
@@ -638,8 +696,10 @@ export class ChessStage {
           fromWorld,
           toWorld: destWorld,
           pieceType: moveResult.piece,
+          releaseTriggered: false,
+          clockTapped: false,
         };
-        // Delay piece flight slightly so opponent hand reaches it first (0.18s reach -> 0.36s carry)
+        // Delay piece flight slightly so opponent hand reaches & grasps collar first (0.24s reach -> 0.42s carry)
         const carryDelayEpoch = this.gameEpoch;
         this.carryTimerId = window.setTimeout(() => {
           this.carryTimerId = null;
@@ -648,8 +708,8 @@ export class ChessStage {
             finalPieceMesh!,
             finalPieceMesh!.position.clone(),
             destWorld,
-            0.36,
-            0.72,
+            0.42,
+            0.76,
             () => {
               if (capturedMesh) {
                 this.sendPieceToCaptureTray(capturedMesh, capturedMesh.userData.color as Color);
@@ -657,16 +717,43 @@ export class ChessStage {
               playEffects();
             },
           );
-        }, 180);
-      } else {
+        }, 240);
+      } else if (wasDragged) {
+        // Already held by player's hand: settle smoothly into square with crisp finger release follow-through
+        this.playerHand.triggerReleasePulse();
         this.animatePieceArc(
           finalPieceMesh,
           finalPieceMesh.position.clone(),
           destWorld,
           0.16,
-          0.22,
+          0.18,
           playEffects,
         );
+      } else {
+        // Tap-to-move: choreograph player hand reaching, carrying, and setting down the piece
+        const fromWorld = squareToWorld(moveResult.from, new THREE.Vector3());
+        this.playerAction = {
+          active: true,
+          elapsed: 0,
+          fromWorld,
+          toWorld: destWorld,
+          pieceType: moveResult.piece,
+          releaseTriggered: false,
+          clockTapped: false,
+        };
+        const carryDelayEpoch = this.gameEpoch;
+        this.carryTimerId = window.setTimeout(() => {
+          this.carryTimerId = null;
+          if (this.disposed || carryDelayEpoch !== this.gameEpoch) return;
+          this.animatePieceArc(
+            finalPieceMesh!,
+            finalPieceMesh!.position.clone(),
+            destWorld,
+            0.28,
+            0.54,
+            playEffects,
+          );
+        }, 120);
       }
     }
 
@@ -691,7 +778,15 @@ export class ChessStage {
     }
 
     this.syncLastMoveAndCheckIndicators();
-    this.boardEnv.setClockTurn(this.chess.turn());
+    // On AI move, delay clock rocker tilt until NPC left hand taps the brass plunger
+    if (!isAiMove) {
+      this.boardEnv.setClockTurn(this.chess.turn());
+      if (this.chess.isCheck()) {
+        this.opponentNpc.triggerReaction('check');
+      } else if (moveResult.captured) {
+        this.opponentNpc.triggerReaction('capture');
+      }
+    }
     this.clearHighlights();
     this.selectedSquare = null;
     this.draggingSquare = null;
@@ -706,7 +801,7 @@ export class ChessStage {
       const scheduledEpoch = this.gameEpoch;
       this.aiTimerId = window.setTimeout(() => {
         this.performAiTurn(scheduledEpoch);
-      }, 420);
+      }, wasDragged ? 460 : 580);
     }
 
     this.emitSnapshot();
@@ -832,15 +927,21 @@ export class ChessStage {
       return;
     }
 
+    if (this.playerAction.active) {
+      this.boardEnv.hoverRing.visible = false;
+      this.container.style.cursor = 'default';
+      return;
+    }
+
     if (this.draggingSquare && this.pieceMeshes[this.draggingSquare]) {
       const liftedMesh = this.pieceMeshes[this.draggingSquare];
-      const liftY = BOARD_Y + 0.58;
+      const liftY = BOARD_Y + 0.56;
       liftedMesh.position.set(clampedX, liftY, clampedZ);
 
       this.playerHand.setTarget(
-        clampedX + 0.14,
-        liftY + 0.72,
-        clampedZ + 0.28,
+        clampedX + 0.16,
+        liftY + 0.78,
+        clampedZ + 0.56,
         'grab',
         liftedMesh.userData.type as PieceSymbol,
       );
@@ -861,8 +962,8 @@ export class ChessStage {
       this.container.style.cursor = 'default';
       this.playerHand.setTarget(
         PLAYER_REST_POS.x,
-        PLAYER_REST_POS.y + 0.45,
-        PLAYER_REST_POS.z - 0.5,
+        PLAYER_REST_POS.y + 0.14,
+        PLAYER_REST_POS.z - 0.25,
         'ai_wait',
         'p',
       );
@@ -876,7 +977,7 @@ export class ChessStage {
       this.boardEnv.hoverRing.visible = true;
       this.container.style.cursor = 'pointer';
 
-      this.playerHand.setTarget(_sqWorld.x + 0.18, BOARD_Y + 1.56, _sqWorld.z + 0.35, 'idle', 'p');
+      this.playerHand.setTarget(_sqWorld.x + 0.16, BOARD_Y + 1.54, _sqWorld.z + 0.56, 'idle', 'p');
     } else if (square && pieceObj && pieceObj.userData.color === 'w') {
       squareToWorld(square, _sqWorld);
       this.boardEnv.hoverRing.position.set(_sqWorld.x, BOARD_Y + 0.018, _sqWorld.z);
@@ -885,20 +986,20 @@ export class ChessStage {
       this.container.style.cursor = 'grab';
 
       this.playerHand.setTarget(
-        _sqWorld.x + 0.18,
-        BOARD_Y + 1.62,
-        _sqWorld.z + 0.35,
+        _sqWorld.x + 0.16,
+        BOARD_Y + 1.56,
+        _sqWorld.z + 0.58,
         'hover',
         pieceObj.userData.type as PieceSymbol,
       );
     } else {
       this.boardEnv.hoverRing.visible = false;
       this.container.style.cursor = 'default';
-      this.playerHand.setTarget(clampedX + 0.22, BOARD_Y + 1.7, clampedZ + 0.42, 'idle', 'p');
+      this.playerHand.setTarget(clampedX + 0.2, BOARD_Y + 1.66, clampedZ + 0.58, 'idle', 'p');
     }
   }
 
-  private attemptPlayerMove(fromSq: Square, toSq: Square): boolean {
+  private attemptPlayerMove(fromSq: Square, toSq: Square, wasDragged = false): boolean {
     if (fromSq === toSq) return false;
     const legalMoves = this.chess.moves({ square: fromSq, verbose: true });
     const matching = legalMoves.filter((m) => m.to === toSq);
@@ -910,7 +1011,7 @@ export class ChessStage {
       return true;
     }
 
-    return this.executeBoardMove({ from: fromSq, to: toSq }, false);
+    return this.executeBoardMove({ from: fromSq, to: toSq }, false, wasDragged);
   }
 
   private readonly handlePointerDown = (e: PointerEvent) => {
@@ -977,7 +1078,7 @@ export class ChessStage {
       this.container.style.cursor = 'default';
 
       if (square && square !== fromSq && this.legalTargets.includes(square)) {
-        this.attemptPlayerMove(fromSq, square);
+        this.attemptPlayerMove(fromSq, square, true);
       } else if (draggedMesh) {
         squareToWorld(fromSq, _sqWorld);
         this.animatePieceArc(draggedMesh, draggedMesh.position.clone(), _sqWorld.clone(), 0.16, 0.15);
@@ -992,7 +1093,7 @@ export class ChessStage {
       this.updatePointerRay(e.clientX, e.clientY);
       const { square } = this.getHoveredSquareAndPiece(false);
       if (square && square !== this.selectedSquare && this.legalTargets.includes(square)) {
-        this.attemptPlayerMove(this.selectedSquare, square);
+        this.attemptPlayerMove(this.selectedSquare, square, false);
       } else {
         this.selectedSquare = null;
         this.clearHighlights();
@@ -1231,53 +1332,205 @@ export class ChessStage {
       }
     }
 
-    // Scripted opponent hand trajectory during AI moves
+    // Scripted player hand carry trajectory for tap-to-move
+    if (this.playerAction.active) {
+      this.playerAction.elapsed += dt;
+      const t = this.playerAction.elapsed;
+      if (t < 0.12) {
+        // Approach source piece collar
+        this.playerHand.setTarget(
+          this.playerAction.fromWorld.x + 0.16,
+          BOARD_Y + 1.24,
+          this.playerAction.fromWorld.z + 0.56,
+          'hover',
+          this.playerAction.pieceType,
+        );
+      } else if (t < 0.4) {
+        // Carry piece smoothly along matching parabolic arc
+        const p = Math.min((t - 0.12) / 0.28, 1);
+        const ease = 1 - Math.pow(1 - p, 3);
+        _capWorld.lerpVectors(this.playerAction.fromWorld, this.playerAction.toWorld, ease);
+        const arcY = Math.sin(p * Math.PI) * 0.54;
+        this.playerHand.setTarget(
+          _capWorld.x + 0.16,
+          BOARD_Y + 0.88 + arcY,
+          _capWorld.z + 0.56,
+          'grab',
+          this.playerAction.pieceType,
+        );
+      } else if (t < 0.56) {
+        if (!this.playerAction.releaseTriggered) {
+          this.playerAction.releaseTriggered = true;
+          this.playerHand.triggerReleasePulse();
+        }
+        this.playerHand.setTarget(
+          this.playerAction.toWorld.x + 0.2,
+          BOARD_Y + 1.38,
+          this.playerAction.toWorld.z + 0.6,
+          'place',
+          this.playerAction.pieceType,
+        );
+      } else {
+        this.playerAction.active = false;
+      }
+    }
+
+    // Scripted Grandmaster NPC 5-phase choreography: reach -> grasp -> carry -> release -> left-hand clock tap
+    let npcMovingPiece = false;
+    let npcTappingClock = false;
+
     if (this.opponentAction.active) {
       this.opponentAction.elapsed += dt;
       const t = this.opponentAction.elapsed;
-      if (t < 0.18) {
-        // Reach to source piece collar
+
+      if (t < 0.24) {
+        npcMovingPiece = true;
+        _npcLookTarget.copy(this.opponentAction.fromWorld);
+        // Reach cleanly over piece collar with pre-shaped tripod fingers
         this.opponentHand.setTarget(
-          this.opponentAction.fromWorld.x - 0.14,
-          BOARD_Y + 0.96,
-          this.opponentAction.fromWorld.z - 0.28,
-          'hover',
+          this.opponentAction.fromWorld.x - 0.16,
+          BOARD_Y + 1.18,
+          this.opponentAction.fromWorld.z - 0.62,
+          t < 0.16 ? 'hover' : 'grab',
           this.opponentAction.pieceType,
         );
-      } else if (t < 0.54) {
-        // Carry along elevated arc to destination
-        const p = Math.min((t - 0.18) / 0.36, 1);
+        this.opponentLeftHand.setTarget(
+          OPPONENT_LEFT_REST_POS.x,
+          OPPONENT_LEFT_REST_POS.y,
+          OPPONENT_LEFT_REST_POS.z,
+          'rest',
+          'p',
+        );
+      } else if (t < 0.66) {
+        npcMovingPiece = true;
+        const p = Math.min((t - 0.24) / 0.42, 1);
         const ease = 1 - Math.pow(1 - p, 3);
         _capWorld.lerpVectors(this.opponentAction.fromWorld, this.opponentAction.toWorld, ease);
-        const arcY = Math.sin(p * Math.PI) * 0.72;
+        _npcLookTarget.copy(_capWorld);
+        const arcY = Math.sin(p * Math.PI) * 0.76;
         this.opponentHand.setTarget(
-          _capWorld.x - 0.14,
-          BOARD_Y + 0.72 + arcY,
-          _capWorld.z - 0.28,
+          _capWorld.x - 0.16,
+          BOARD_Y + 0.9 + arcY,
+          _capWorld.z - 0.62,
           'grab',
           this.opponentAction.pieceType,
         );
-      } else if (t < 0.8) {
-        // Release & retract
+        // Left hand anticipates moving toward the chess clock near end of carry
+        if (p > 0.65) {
+          this.opponentLeftHand.setTarget(4.75, 1.02, -5.3, 'hover', 'p');
+        }
+      } else if (t < 1.06) {
+        npcTappingClock = true;
+        _npcLookTarget.copy(_clockTapWorld);
+        if (!this.opponentAction.releaseTriggered) {
+          this.opponentAction.releaseTriggered = true;
+          this.opponentHand.triggerReleasePulse();
+        }
+        // Right hand opens & retracts gracefully to table edge
+        if (t < 0.8) {
+          this.opponentHand.setTarget(
+            this.opponentAction.toWorld.x - 0.22,
+            BOARD_Y + 1.24,
+            this.opponentAction.toWorld.z - 0.68,
+            'place',
+            this.opponentAction.pieceType,
+          );
+        } else {
+          this.opponentHand.setTarget(
+            OPPONENT_RIGHT_REST_POS.x,
+            OPPONENT_RIGHT_REST_POS.y,
+            OPPONENT_RIGHT_REST_POS.z,
+            'rest',
+            'p',
+          );
+        }
+
+        // Left hand reaches onto brass clock rocker & taps plunger cleanly at t = 0.86s
+        if (t < 0.84) {
+          this.opponentLeftHand.setTarget(5.2, 1.12, -5.34, 'clock_tap', 'p');
+        } else if (t < 0.96) {
+          if (!this.opponentAction.clockTapped) {
+            this.opponentAction.clockTapped = true;
+            this.boardEnv.setClockTurn(this.chess.turn());
+            this.audio.playPickupSound();
+          }
+          this.opponentLeftHand.setTarget(5.2, 0.96, -5.34, 'clock_tap', 'p');
+        } else {
+          this.opponentLeftHand.setTarget(4.5, 1.05, -5.38, 'idle', 'p');
+        }
+      } else if (t < 1.32) {
+        _npcLookTarget.set(0, BOARD_Y, 1.2);
         this.opponentHand.setTarget(
-          OPPONENT_REST_POS.x,
-          OPPONENT_REST_POS.y,
-          OPPONENT_REST_POS.z,
+          OPPONENT_RIGHT_REST_POS.x,
+          OPPONENT_RIGHT_REST_POS.y,
+          OPPONENT_RIGHT_REST_POS.z,
+          'rest',
+          'p',
+        );
+        this.opponentLeftHand.setTarget(
+          OPPONENT_LEFT_REST_POS.x,
+          OPPONENT_LEFT_REST_POS.y,
+          OPPONENT_LEFT_REST_POS.z,
           'rest',
           'p',
         );
       } else {
         this.opponentAction.active = false;
       }
-    } else {
+    } else if (this.isAiThinking) {
+      _npcLookTarget.set(0, BOARD_Y, 0.2);
+      // Poised thinking posture: right hand slightly raised, left fingers gently drumming on tabletop
       this.opponentHand.setTarget(
-        OPPONENT_REST_POS.x,
-        OPPONENT_REST_POS.y,
-        OPPONENT_REST_POS.z,
+        OPPONENT_RIGHT_REST_POS.x + 0.25,
+        OPPONENT_RIGHT_REST_POS.y + 0.32,
+        OPPONENT_RIGHT_REST_POS.z + 0.28,
+        'hover',
+        'p',
+      );
+      this.opponentLeftHand.setTarget(
+        OPPONENT_LEFT_REST_POS.x,
+        OPPONENT_LEFT_REST_POS.y + 0.04,
+        OPPONENT_LEFT_REST_POS.z,
+        'ai_wait',
+        'p',
+      );
+    } else {
+      // Watch the player's active hand / hovered square across the board
+      if (this.phase === 'playing') {
+        _npcLookTarget.set(
+          THREE.MathUtils.clamp(this.hoveredBoardPoint.x, -4, 4),
+          BOARD_Y + 0.35,
+          THREE.MathUtils.clamp(this.hoveredBoardPoint.z, -3.5, 4),
+        );
+      } else {
+        _npcLookTarget.set(0, BOARD_Y, 0.5);
+      }
+      this.opponentHand.setTarget(
+        OPPONENT_RIGHT_REST_POS.x,
+        OPPONENT_RIGHT_REST_POS.y,
+        OPPONENT_RIGHT_REST_POS.z,
+        'rest',
+        'p',
+      );
+      this.opponentLeftHand.setTarget(
+        OPPONENT_LEFT_REST_POS.x,
+        OPPONENT_LEFT_REST_POS.y,
+        OPPONENT_LEFT_REST_POS.z,
         'rest',
         'p',
       );
     }
+
+    // Update Grandmaster NPC first so both arm shoulder anchors stay locked to the breathing/leaning torso
+    this.opponentNpc.update(dt, elapsed, {
+      lookTarget: _npcLookTarget,
+      isThinking: this.isAiThinking,
+      isMovingPiece: npcMovingPiece,
+      isTappingClock: npcTappingClock,
+      inCheck: this.chess.isCheck() && this.chess.turn() === 'b',
+    });
+    this.opponentHand.setShoulderAnchor(this.opponentNpc.getRightShoulderWorld(_shoulderScratch));
+    this.opponentLeftHand.setShoulderAnchor(this.opponentNpc.getLeftShoulderWorld(_shoulderScratch));
 
     // Pulse check ring in 3D space
     if (this.boardEnv.checkRingMesh.visible) {
@@ -1288,6 +1541,7 @@ export class ChessStage {
     this.boardEnv.updateLandingRipple(dt);
     this.playerHand.update(dt, elapsed);
     this.opponentHand.update(dt, elapsed);
+    this.opponentLeftHand.update(dt, elapsed);
   }
 
   private emitSnapshot(): void {
@@ -1350,6 +1604,8 @@ export class ChessStage {
 
     this.playerHand.dispose();
     this.opponentHand.dispose();
+    this.opponentLeftHand.dispose();
+    this.opponentNpc.dispose();
     this.boardEnv.dispose();
     this.pieceFactory.dispose();
     this.textures.dispose();
